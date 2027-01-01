@@ -5,6 +5,10 @@ import numpy as np
 #Visualización
 import matplotlib.pyplot as plt
 
+# Estadística
+from scipy import stats
+
+
 def grafico_ventas_mensuales(df):
     """ Muestra la evolución mensual de los pedidos y los ingresos.
     Este análisis incluye:
@@ -87,7 +91,7 @@ def grafico_categorias_ventas(df, n=10):
     plt.tight_layout()
     plt.show()
 
-    return resumen.sort_values('ingresos', ascending=False)
+    return resumen.round(2)
 
 
 
@@ -109,8 +113,9 @@ def grafico_ventas_geografia(df, n=10):
         ingresos=('price', 'sum'),
         flete_medio=('freight_value', 'mean')
     ).sort_values('pedidos', ascending=False)
-    estados['pct_pedidos'] = estados['pedidos'] / estados['pedidos'].sum() * 100
-
+    estados['%_pedidos'] = estados['pedidos'] / estados['pedidos'].sum() * 100
+    estados['%_ingresos'] = estados['ingresos'] / estados['ingresos'].sum() * 100
+    estados['ingreso_medio'] = estados['ingresos'] / estados['pedidos']
     ciudades = df.groupby(['customer_state', 'customer_city'])['order_id'].nunique()
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
@@ -132,18 +137,25 @@ def grafico_ventas_geografia(df, n=10):
 
 
 def grafico_pagos(df):
-    """ Muestra cómo se pagan los pedidos.
+    """Muestra cómo se pagan los pedidos.
     Este análisis incluye:
     - Importe pagado por tipo de pago
     - Número de pedidos según las cuotas máximas
+    - Proporción de pagos en una cuota vs. a plazos y mediana del importe por cuota
 
-    parameters:
+    Parameters:
     df (pd.DataFrame) : DataFrame con una fila por artículo vendido
 
     Returns:
     pd.DataFrame : importe y porcentaje por tipo de pago
     """
     pedidos = df.drop_duplicates('order_id')  # los pagos se repiten en cada artículo
+
+    print(f'Una cuota: {(pedidos["max_cuotas"] == 1).mean():.1%}')
+    print(f'A plazos: {(pedidos["max_cuotas"] > 1).mean():.1%}')
+    print('Relación entre cuotas e importe (mediana):')
+    print(pedidos.groupby('max_cuotas')['total_pagado'].median().round(2))
+
     importe = pedidos[['credit_card', 'boleto', 'voucher', 'debit_card']].sum()
     importe = importe.sort_values(ascending=False)
 
@@ -162,30 +174,33 @@ def grafico_pagos(df):
     plt.tight_layout()
     plt.show()
 
-    return pd.DataFrame({'importe': importe, 'porcentaje': importe / importe.sum() * 100}).round(2)
+    return pd.DataFrame({
+        'importe': importe,
+        'porcentaje': importe / importe.sum() * 100
+    }).round(2)
 
 
 
-def grafico_ventas_eventos(df):
+def grafico_ventas_eventos(df, df_calendario):
     """ Compara los pedidos diarios según el tipo de día.
     Este análisis incluye:
-    - Número de pedidos de cada día del periodo
+    - Número de pedidos de cada día del periodo, incluidos los días sin ventas
     - Media y mediana de pedidos diarios por tipo de día
     - Media de pedidos diarios de cada evento
 
     parameters:
     df (pd.DataFrame) : DataFrame con una fila por artículo vendido
+    df_calendario (pd.DataFrame) : calendario con 'fecha', 'nombre_evento' y 'tipo_evento'
 
     Returns:
     pd.DataFrame : media de pedidos diarios por evento
     """
-    dias = df.groupby('fecha').agg(
-        pedidos=('order_id', 'nunique'),
-        tipo_evento=('tipo_evento', 'first'),
-        nombre_evento=('nombre_evento', 'first')
-    )
-    dias = dias.reindex(pd.date_range('2017-01-01', '2018-08-31'))  # incluye días sin ventas
-    dias['pedidos'] = dias['pedidos'].fillna(0)
+    dias = df.groupby('fecha')['order_id'].nunique()
+    dias = dias.reindex(pd.date_range('2017-01-01', '2018-08-31'), fill_value=0)
+    dias = dias.to_frame('pedidos')
+
+    # Los eventos se toman del calendario, haya ventas o no
+    dias = dias.join(df_calendario.set_index('fecha')[['nombre_evento', 'tipo_evento']])
     dias['tipo_evento'] = dias['tipo_evento'].fillna('dia normal')
 
     tipos = dias.groupby('tipo_evento')['pedidos'].agg(['count', 'mean', 'median'])
@@ -212,24 +227,27 @@ def grafico_ventas_eventos(df):
 
 
 def grafico_entregas(df):
-    """ Analiza el tiempo de entrega de los pedidos.
+    """Analiza el tiempo de entrega de los pedidos.
     Este análisis incluye:
     - Días desde la compra hasta la entrega
     - Porcentaje de pedidos entregados con retraso
     - Días medios de entrega por estado
 
-    parameters:
+    Parameters:
     df (pd.DataFrame) : DataFrame con una fila por artículo vendido
 
     Returns:
-    pd.DataFrame : días medios y porcentaje de retraso por estado
+    pd.DataFrame : pedidos, días medios y porcentaje de retraso (%_retraso) por estado
     """
     pedidos = df.drop_duplicates('order_id').copy()
-    pedidos['dias_entrega'] = (pedidos['order_delivered_customer_date']
-                               - pedidos['order_purchase_timestamp']).dt.days
+    pedidos['dias_entrega'] = (
+        pedidos['order_delivered_customer_date'] - pedidos['order_purchase_timestamp']
+    ).dt.days
     # Se comparan solo las fechas, porque la estimada no tiene hora
-    pedidos['retraso'] = (pedidos['order_delivered_customer_date'].dt.normalize()
-                          > pedidos['order_estimated_delivery_date'])
+    pedidos['retraso'] = (
+        pedidos['order_delivered_customer_date'].dt.normalize()
+        > pedidos['order_estimated_delivery_date']
+    )
 
     print(f'Media: {pedidos["dias_entrega"].mean():.1f} días')
     print(f'Mediana: {pedidos["dias_entrega"].median():.0f} días')
@@ -240,7 +258,7 @@ def grafico_entregas(df):
         dias_medios=('dias_entrega', 'mean'),
         pct_retraso=('retraso', 'mean')
     )
-    estados['pct_retraso'] = estados['pct_retraso'] * 100
+    estados['%_retraso'] = estados.pop('pct_retraso') * 100
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
 
@@ -307,3 +325,114 @@ def grafico_clientes_repiten(df):
     ax.bar_label(ax.containers[0])  # muestra la cifra sobre cada barra
     ax.set_title('Clientes según número de pedidos')
     plt.show()
+
+
+
+def analisis_importe(df):
+    """ Describe la distribución del importe por pedido.
+    Este análisis incluye:
+    - Media, mediana y cuartiles
+    - Outliers según el rango intercuartílico
+    - Boxplot del importe
+
+    parameters:
+    df (pd.DataFrame) : DataFrame con una fila por artículo vendido
+
+    Returns:
+    None
+    """
+    gasto = df.drop_duplicates('order_id')['total_pagado']
+    q1, q3 = gasto.quantile([0.25, 0.75])
+    limite = q3 + 1.5 * (q3 - q1)
+
+    print(gasto.describe().round(2))
+    print(f'Límite de outliers: {limite:.2f}')
+    print(f'Outliers: {(gasto > limite).sum()} ({(gasto > limite).mean():.1%})')
+
+    plt.figure(figsize=(12, 3))
+    plt.boxplot(gasto, vert=False)
+    plt.xscale('log')
+    plt.title('Importe por pedido (escala logarítmica)')
+    plt.show()
+
+
+
+def test_eventos(df, df_calendario):
+    """ Compara los pedidos diarios según el tipo de día.
+    Este análisis incluye:
+    - Kruskal-Wallis entre los cuatro tipos de día
+    - Mann-Whitney de cada tipo de evento frente a los días normales
+
+    parameters:
+    df (pd.DataFrame) : DataFrame con una fila por artículo vendido
+    df_calendario (pd.DataFrame) : calendario con 'fecha' y 'tipo_evento'
+
+    Returns:
+    None
+    """
+    dias = df.groupby('fecha')['order_id'].nunique()
+    dias = dias.reindex(pd.date_range('2017-01-01', '2018-08-31'), fill_value=0)
+    tipo = df_calendario.set_index('fecha')['tipo_evento'].reindex(dias.index).fillna('dia normal')
+    grupos = {nombre: valores for nombre, valores in dias.groupby(tipo)}
+
+    print(dias.groupby(tipo).agg(['count', 'mean', 'median']).round(1))
+    print(f'Kruskal-Wallis p = {stats.kruskal(*grupos.values()).pvalue:.3f}')
+
+    for nombre, valores in grupos.items():
+        if nombre != 'dia normal':
+            p = stats.mannwhitneyu(valores, grupos['dia normal']).pvalue
+            print(f'{nombre} vs dia normal: p = {p:.3f}')
+
+
+
+def correlacion_flete(df, df_products):
+    """ Mide la relación del flete con el peso y el precio.
+    Este análisis incluye:
+    - Líneas analizadas en cada correlación
+    - Correlación de Spearman entre flete y peso, y entre flete y precio
+    - Valor p de cada correlación
+
+    parameters:
+    df (pd.DataFrame) : DataFrame con una fila por artículo vendido
+    df_products (pd.DataFrame) : DataFrame de productos
+
+    Returns:
+    None
+    """
+    datos = df[['product_id', 'price', 'freight_value']].merge(
+        df_products[['product_id', 'product_weight_g']], on='product_id', how='left'
+    )
+    datos['product_weight_g'] = datos['product_weight_g'].mask(datos['product_weight_g'] == 0)
+
+    for columna in ['product_weight_g', 'price']:
+        pares = datos[['freight_value', columna]].dropna()
+        resultado = stats.spearmanr(pares['freight_value'], pares[columna])
+        p = 'p < 0,001' if resultado.pvalue < 0.001 else f'p = {resultado.pvalue:.3f}'
+
+        print('-' * 50)
+        print(f'Flete y {columna}')
+        print(f'Líneas analizadas: {len(pares)}')
+        print(f'rho = {resultado.statistic:.2f} | {p}')
+
+
+
+def asociacion_pago_estado(df):
+    """ Mide la asociación entre el método de pago y el estado del cliente.
+    Este análisis incluye:
+    - Método de pago principal de cada pedido (el de mayor importe)
+    - Prueba chi-cuadrado y V de Cramér
+
+    parameters:
+    df (pd.DataFrame) : DataFrame con una fila por artículo vendido
+
+    Returns:
+    None
+    """
+    pedidos = df.drop_duplicates('order_id')
+    metodo = pedidos[['boleto', 'credit_card', 'debit_card', 'voucher']].idxmax(axis=1)
+    tabla = pd.crosstab(pedidos['customer_state'], metodo)
+
+    chi2, p, gl, esperadas = stats.chi2_contingency(tabla)
+    v = np.sqrt(chi2 / (tabla.values.sum() * (min(tabla.shape) - 1)))
+
+    print(f'Chi-cuadrado = {chi2:.1f}, p = {p:.3g}, V de Cramér = {v:.3f}')
